@@ -11,7 +11,97 @@ rex.host{ label = "linux", endpoint = "ssh://vinuka@10.10.0.1" }
 -- The session picker (Rex's default on cmd+k) moves to shift+cmd+k.
 ---------------------------------------------------------------------------
 rex.bind("cmd+k", "com.superlogical.terminal.clear")
-rex.bind("shift+cmd+k", "session.switch")
+rex.bind("shift+cmd+k", "switch_from_here", { action = "session.switch" })
+
+---------------------------------------------------------------------------
+-- alt+tab flips between the current and the last session, like tmux's
+-- switch-client -l. Rex has no event for the app changing sessions, so the
+-- session keys below go through switch_from_here, which notes the session
+-- being left. Sidebar clicks, Go to Anything and Navigate Back aren't seen.
+--
+-- A queued session.select only finds this Mac's sessions, so a session on
+-- another host is selected through that host, with client.perform.
+---------------------------------------------------------------------------
+-- The session left by the most recent switch, as { id, server }. server is
+-- nil on this Mac, otherwise the name of the host that holds the session.
+local last_session
+
+-- This Mac's name, which the app uses as its client label on every host.
+local mac_label
+
+-- The app's client ID on another host. Each host gives the app its own ID,
+-- so it's found by label, or as the only app connected there.
+local function app_client_on(server)
+  if mac_label == nil then
+    local r = rex.exec({ "scutil", "--get", "ComputerName" })
+    mac_label = r and r.ok and r.stdout:gsub("%s+$", "") or ""
+  end
+  local list, err = server.call("client.list", {})
+  if list == nil then error(err, 0) end
+  local apps = {}
+  for _, c in ipairs(list.clients or {}) do
+    if c.info and c.info.kind == "app" then
+      if c.info.label == mac_label then return c.client_id end
+      table.insert(apps, c.client_id)
+    end
+  end
+  if #apps == 1 then return apps[1] end
+  error("Can't tell which Rex app to switch on that host", 0)
+end
+
+-- The app's client ID on each host, by host name. An ID changes when the app
+-- reconnects, so a failed switch looks it up again.
+local app_clients = {}
+
+-- Shows session_id, held by the host named name, through that host.
+local function select_on_host(name, session_id)
+  local server = rex.server(name)
+  local function perform(client_id)
+    return server.call("client.perform", {
+      client_id = client_id,
+      action    = "session.select",
+      args      = { session_id = session_id },
+    })
+  end
+  if app_clients[name] ~= nil and perform(app_clients[name]) ~= nil then
+    return
+  end
+  app_clients[name] = app_client_on(server)
+  local _, err = perform(app_clients[name])
+  if err ~= nil then error(err, 0) end
+end
+
+-- Remembers the current session, then runs a session-switching client action.
+rex.action{
+  name  = "switch_from_here",
+  title = "Switch Session (remember current)",
+  args  = { action = "string", args = "object?" },
+  run   = function(ctx, args)
+    last_session = { id = ctx.session_id, server = ctx.server }
+    rex.client.queue(args.action, args.args or {})
+  end,
+}
+
+-- Jumps to the last session, and remembers this one so pressing again comes back.
+rex.action{
+  name     = "last_session",
+  title    = "Go to Last Session",
+  category = "Session",
+  keywords = "last previous recent toggle alternate session switch",
+  run      = function(ctx)
+    local target = last_session
+    if target == nil or (target.id == ctx.session_id and target.server == ctx.server) then
+      error("No last session", 0)
+    end
+    if target.server == nil then
+      rex.client.queue("session.select", { session_id = target.id })
+    else
+      select_on_host(target.server, target.id)
+    end
+    last_session = { id = ctx.session_id, server = ctx.server }
+  end,
+}
+rex.bind("alt+tab", "last_session")
 
 ---------------------------------------------------------------------------
 -- tmux: prefix is ` (backtick), shared with herdr's keys (below). Where the
@@ -21,8 +111,8 @@ rex.bind("shift+cmd+k", "session.switch")
 rex.bind("`>`", "pane.send_key", { key = "`" })
 
 rex.bind("`>shift+c", "client.tab.new")
-rex.bind("`>'", "session.switch")
-rex.bind("`>o", "session.switch")
+rex.bind("`>'", "switch_from_here", { action = "session.switch" })
+rex.bind("`>o", "switch_from_here", { action = "session.switch" })
 rex.bind("`>shift+\\", "pane.split", { direction = "down" })
 rex.bind("`>q", "client.tab.close")
 
@@ -191,7 +281,7 @@ rex.bind(LEADER .. "b", "client.sidebar.toggle")
 rex.bind(LEADER .. "shift+n", "session.new.on_host")
 rex.bind(LEADER .. "shift+w", "session.rename")
 rex.bind(LEADER .. "shift+d", "session.close")
-rex.bind(LEADER .. "g", "session.switch") -- goto picker
+rex.bind(LEADER .. "g", "switch_from_here", { action = "session.switch" }) -- goto picker
 rex.bind(LEADER .. "w", "client.mode.enter", { name = "navigate" })
 
 -- Tabs
@@ -225,8 +315,8 @@ rex.bind(LEADER .. "r", "client.tab.rename")
 -- navigate { }: up/down walk sessions (herdr's workspace list), h/j/k/l and
 -- left/right move pane focus, escape or enter leaves.
 rex.mode("navigate", { exclusive = true })
-rex.bind("navigate/up", "session.previous")
-rex.bind("navigate/down", "session.next")
+rex.bind("navigate/up", "switch_from_here", { action = "session.previous" })
+rex.bind("navigate/down", "switch_from_here", { action = "session.next" })
 for key, dir in pairs({ h = "left", left = "left", j = "down", k = "up", l = "right", right = "right" }) do
   rex.bind("navigate/" .. key, "pane.focus", { direction = dir })
 end
