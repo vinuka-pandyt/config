@@ -403,6 +403,11 @@
       programs.bash.enable = true;
       programs.zsh.enable = true;
       security.pam.services.sudo_local.touchIdAuth = true;
+      # `awake` (config/bin/awake) turns sleep off while a build runs, so the lid can close, and
+      # back on afterwards. Only these two pmset commands run without a password.
+      security.sudo.extraConfig = ''
+        vinuka ALL=(root) NOPASSWD: /usr/bin/pmset -a disablesleep 0, /usr/bin/pmset -a disablesleep 1
+      '';
 
       system.defaults = {
         dock = {

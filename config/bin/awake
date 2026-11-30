@@ -1,0 +1,44 @@
+#!/bin/bash
+# awake COMMAND...: runs COMMAND with sleep disabled, so the Mac keeps working with its lid
+# closed (caffeinate can't stop lid-close sleep; `pmset disablesleep` can). Sleep comes back
+# when the last running `awake` ends, however it ends. With sleep off, a closed Mac runs at
+# full load, so keep it somewhere it can breathe.
+#
+# Needs the passwordless `pmset -a disablesleep` sudo rule in flake.nix. Used by macbuild-run.
+set -u
+
+if [ $# -eq 0 ]; then
+  echo "usage: awake COMMAND..." >&2
+  exit 2
+fi
+
+pmset_sleep() { sudo -n /usr/bin/pmset -a disablesleep "$1"; }
+
+# One marker per running awake, so the first to finish doesn't turn sleep back on under another.
+runs=/tmp/awake-$USER
+mkdir -p "$runs"
+touch "$runs/$$"
+
+finish() {
+  rm -f "$runs/$$"
+  for marker in "$runs"/*; do
+    [ -e "$marker" ] || continue
+    if kill -0 "${marker##*/}" 2>/dev/null; then
+      return
+    fi
+    rm -f "$marker" # left by an awake that was killed outright
+  done
+  pmset_sleep 0
+}
+
+if ! pmset_sleep 1; then
+  rm -f "$runs/$$"
+  echo "awake: can't disable sleep; is the pmset sudo rule from flake.nix applied?" >&2
+  exit 1
+fi
+trap finish EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+"$@"
