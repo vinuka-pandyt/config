@@ -1,0 +1,72 @@
+#!/bin/bash
+# macbuild-run NAME DIR COMMAND_B64: the Mac half of `macbuild`, which runs on the Linux server
+# (~/.local/bin/macbuild there) and calls this over SSH.
+#
+# Runs the base64-encoded shell COMMAND in ~/DIR inside tmux session NAME, so a dropped SSH
+# connection doesn't stop it, and under `awake`, so closing the lid doesn't either. If a build
+# of NAME is already running, this attaches to it instead of starting another. The output is
+# logged to ~/macbuild/.logs/NAME.log and printed again once the build ends, because tmux
+# clears the screen it drew on when it exits.
+#
+# Exits with COMMAND's status, or 255 when this ends before the build does (it's still running:
+# `ssh -t macbook tmux attach -t NAME` gets back to it).
+set -u
+
+state=$HOME/macbuild
+mkdir -p "$state/.logs" "$state/.status"
+
+# The PATH and variables nushell's env.nu sets for interactive shells (later entries there win,
+# so they come first here). An SSH command doesn't get them. Keep in step with env.nu.
+build_env() {
+  export XDG_CONFIG_HOME=$HOME/.config XDG_DATA_HOME=$HOME/.local/share \
+    XDG_STATE_HOME=$HOME/.local/state XDG_CACHE_HOME=$HOME/.cache
+  export PNPM_HOME=$XDG_DATA_HOME/pnpm CARGO_HOME=$XDG_DATA_HOME/cargo GOPATH=$XDG_DATA_HOME/go
+  export ANDROID_HOME=$HOME/Library/Android/sdk DOTNET_ROOT=$HOME/.dotnet
+  export LDFLAGS=-L/opt/homebrew/lib/pkgconfig CPPFLAGS=-I/opt/homebrew/include \
+    PKG_CONFIG_PATH=/opt/homebrew/lib/pkgconfig
+  local dirs=(
+    "$DOTNET_ROOT" "$HOME/.dotnet/tools" "$CARGO_HOME/bin" "$HOME/.npm/bin" "$HOME/bin"
+    "$HOME/.cache/.bun/bin" "$HOME/.bun/bin" "/etc/profiles/per-user/$USER/bin"
+    /nix/var/nix/profiles/default/bin /opt/homebrew/opt/openjdk/bin /opt/homebrew/opt/ruby/bin
+    /opt/homebrew/sbin /opt/homebrew/bin /run/current-system/sw/bin "$HOME/.orbstack/bin"
+    "$HOME/.local/bin" "$GOPATH/bin" "$HOME/go/bin" "$PNPM_HOME"
+  )
+  local IFS=:
+  export PATH="${dirs[*]}:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+}
+
+if [ "${1-}" = --inner ]; then
+  # Inside tmux: run the build, keeping its terminal (colours, progress bars) while logging it.
+  name=$2 dir=$3 cmd=$4 log=$state/.logs/$2.log status=$state/.status/$2
+  build_env
+  cd "$HOME/$dir" || exit
+  rm -f "$status"
+  printf '\033[1mmacbuild\033[0m %s  (in ~/%s)\n\n' "$cmd" "$dir"
+  # script(1) gives the build a terminal and copies it to the log; the status is written by the
+  # command itself because script's own exit status isn't the build's on every macOS.
+  script -q "$log" /bin/bash -c '"$HOME/bin/awake" /bin/bash -c "$1"; echo $? >"$2"' _ "$cmd" "$status"
+  exit 0
+fi
+
+if [ $# -ne 3 ]; then
+  echo "usage: macbuild-run NAME DIR COMMAND_B64" >&2
+  exit 2
+fi
+name=$1 dir=$2
+cmd=$(printf %s "$3" | /usr/bin/base64 -D) || exit 2
+build_env
+export TERM=xterm-256color # the caller's terminal (e.g. rex's xterm-rex) may be unknown here
+# detach-on-destroy is off in the tmux config, which would move this client into another of your
+# sessions when the build's ends; for this session, end the client with it instead.
+tmux new-session -A -s "$name" "$0" --inner "$name" "$dir" "$cmd" \; set-option detach-on-destroy on
+
+status_file=$state/.status/$name
+if [ ! -f "$status_file" ]; then
+  echo "macbuild: $name is still running on the Mac (ssh -t macbook tmux attach -t $name)" >&2
+  exit 255
+fi
+printf '\033[1mmacbuild\033[0m %s  (in ~/%s)\n\n' "$cmd" "$dir"
+cat "$state/.logs/$name.log"
+code=$(cat "$status_file")
+printf '\n\033[1mmacbuild\033[0m %s exited with %s\n' "$name" "$code"
+exit "$code"
