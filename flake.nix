@@ -414,7 +414,7 @@
           autohide = true;
           persistent-apps = [
               "/Applications/Safari.app"
-              "/Applications/Ghostty.app"
+              "/Applications/Rex.app"
               "/Applications/Proxyman.app/"
               "/Applications/TablePlus.app/"
               "/Applications/OrbStack.app/"
